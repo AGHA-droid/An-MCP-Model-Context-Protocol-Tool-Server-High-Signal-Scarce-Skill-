@@ -48,13 +48,27 @@ ALTER ROLE soc_mcp_ro SET default_transaction_read_only = on;
 ALTER ROLE soc_mcp_ro SET statement_timeout = '3s';
 ALTER ROLE soc_mcp_rw SET statement_timeout = '5s';
 
-GRANT CONNECT ON DATABASE soc_db TO soc_mcp_ro, soc_mcp_rw;
+DO $$
+BEGIN
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO soc_mcp_ro, soc_mcp_rw', current_database());
+END$$;
+
 GRANT USAGE ON SCHEMA public TO soc_mcp_ro, soc_mcp_rw;
 
+-- Read-only role: SELECT only
 GRANT SELECT ON TABLE alerts, devices, audit_logs TO soc_mcp_ro;
 
+-- Read-write role: narrow mutations + audit log append
 GRANT SELECT ON TABLE alerts, devices, audit_logs TO soc_mcp_rw;
 GRANT UPDATE (status, updated_at) ON TABLE alerts TO soc_mcp_rw;
 GRANT INSERT (incident_id, actor, action, reason, details) ON TABLE audit_logs TO soc_mcp_rw;
 GRANT USAGE, SELECT ON SEQUENCE audit_logs_id_seq TO soc_mcp_rw;
 
+-- Seed sample SOC rows (idempotent for local/CI runs)
+INSERT INTO devices (id, hostname, ip_address, os_family, isolation_status)
+VALUES ('dev-01', 'web-prod-01', '10.10.4.12/32', 'linux', 'normal')
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO alerts (id, device_id, severity, status, title)
+VALUES ('alt-1001', 'dev-01', 'high', 'open', 'Outbound SSH beacon detected')
+ON CONFLICT (id) DO NOTHING;
