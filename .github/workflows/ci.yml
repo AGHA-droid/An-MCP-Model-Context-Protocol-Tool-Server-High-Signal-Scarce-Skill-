@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  test:
+  unit:
     runs-on: ubuntu-latest
 
     steps:
@@ -34,4 +34,66 @@ jobs:
         env:
           RO_DSN: postgresql://soc_mcp_ro:test@127.0.0.1:5432/soc_db
           RW_DSN: postgresql://soc_mcp_rw:test@127.0.0.1:5432/soc_db
-        run: uv run pytest -m "not db"
+        run: uv run pytest tests/test_tools.py -m "not db"
+
+  db-guardrails:
+    runs-on: ubuntu-latest
+    needs: unit
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: soc_db
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Provision schema and least-privilege roles
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -h 127.0.0.1 -U postgres -d soc_db -c "
+            DO \$\$
+            BEGIN
+              IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'soc_mcp_ro') THEN
+                CREATE ROLE soc_mcp_ro LOGIN PASSWORD 'ro_pass';
+              END IF;
+              IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'soc_mcp_rw') THEN
+                CREATE ROLE soc_mcp_rw LOGIN PASSWORD 'rw_pass';
+              END IF;
+            END
+            \$\$;
+          "
+          if [ -f db/init.sql ]; then
+            psql -h 127.0.0.1 -U postgres -d soc_db -f db/init.sql
+          fi
+
+      - name: Run DB guardrail tests
+        env:
+          RO_DSN: postgresql://soc_mcp_ro:ro_pass@127.0.0.1:5432/soc_db
+          RW_DSN: postgresql://soc_mcp_rw:rw_pass@127.0.0.1:5432/soc_db
+        run: uv run pytest tests/test_soc_mcp_guardrails.py
